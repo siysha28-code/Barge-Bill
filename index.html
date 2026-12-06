@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Barge Bill Check | Bayou Ridge</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div><h1>Barge Bill Check</h1><p>Bayou Ridge Group &middot; Pelican River Towing invoices against contract</p></div>
+  <div class="actions">
+    <label>Period <select id="period"></select></label>
+    <button id="export" class="primary">Export results_template.xlsx</button>
+    <button id="empty">Start empty</button>
+    <button id="reload">Reload June to August</button>
+  </div>
+</header>
+<main>
+  <div id="drop">
+    <strong>Upload invoice PDFs</strong><span>Drop one or many here, or choose files. Scans are read in your browser.</span>
+    <input id="files" type="file" accept="application/pdf,.pdf" multiple>
+  </div>
+  <div id="status" role="status"></div>
+  <section id="answers"></section>
+  <section id="kpis"></section>
+  <section><h2>Amount we can bill each client</h2><div id="billing"></div></section>
+  <section><h2>Invoices to dispute</h2><div id="disputes"></div></section>
+  <section><h2>Cannot check</h2><div id="unknown"></div></section>
+  <section><h2>All invoices</h2><div id="invoices"></div></section>
+  <section><h2>Data problems for the accounts team</h2><div id="problems"></div></section>
+  <details><summary>Source data (AP export, diesel prices, notices, PM log)</summary>
+    <div class="sources">
+      <label>AP export (.xlsx) <input id="apfile" type="file" accept=".xlsx"></label>
+      <label>Ascension notices (.csv) <input id="noticefile" type="file" accept=".csv"></label>
+      <label>Sabine PM log (.xlsx) <input id="pmfile" type="file" accept=".xlsx"></label>
+    </div>
+    <h3>Diesel prices</h3>
+    <p>EIA "Gulf Coast No 2 Diesel Retail Prices", monthly, $/gal. <a href="https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=EMD_EPD2D_PTE_R30_DPG&f=M" target="_blank" rel="noopener">Source</a>. Release 10/20/2026, pulled 2026-12-03.</p>
+    <form id="priceform">Add or correct a month <input id="pm_month" type="month" required> <input id="pm_value" type="number" step="0.001" min="0" placeholder="$/gal" required> <button>Save</button></form>
+    <div id="prices"></div>
+  </details>
+</main>
+<dialog id="trace"><div class="bar"><button id="back">Back</button><h3 id="ttitle"></h3><button id="close">Close</button></div><div id="tbody"></div></dialog>
+<script src="vendor/pdf.min.js"></script>
+<script src="vendor/tesseract.min.js"></script>
+<script src="vendor/exceljs.min.js"></script>
+<script src="data/rules.js"></script>
+<script src="data/diesel.js"></script>
+<script src="parser.js"></script>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
