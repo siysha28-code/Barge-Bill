@@ -8,7 +8,7 @@
   pdfjsLib.GlobalWorkerOptions.workerSrc = abs("vendor/pdf.worker.min.js");
 
   const BASE = ["2026-06", "2026-07", "2026-08"];
-  const state = { invoices: [], ap: null, notices: [], pm: null, diesel: { ...DIESEL }, period: "base", res: null, history: [] };
+  const state = { invoices: [], ap: null, notices: [], pm: null, diesel: { ...DIESEL }, period: "base", res: null, history: [], decisions: {}, reviewer: "" };
   let ocrWorker = null;
 
   const status = (msg, err) => $("status").innerHTML = err ? `<span class="err">${esc(msg)}</span>` : esc(msg);
@@ -70,7 +70,7 @@
   const get = async p => { const r = await fetch(p); if (!r.ok) throw new Error(`Could not load ${p}`); return r; };
 
   async function loadPack() {
-    state.invoices = []; state.period = "base"; refresh();
+    state.invoices = []; state.decisions = {}; state.period = "base"; refresh();
     status("Loading June to August...");
     await loadAP(await (await get("data/ap_export.xlsx")).arrayBuffer());
     await loadPM(await (await get("data/pm_tracker_sabine.xlsx")).arrayBuffer());
@@ -82,7 +82,7 @@
   }
 
   async function startEmpty() {
-    state.invoices = []; state.ap = null; state.pm = null; state.period = "base";
+    state.invoices = []; state.decisions = {}; state.ap = null; state.pm = null; state.period = "base";
     state.notices = Engine.readNotices(await (await get("data/notices_ascension.csv")).text());
     refresh(); status("Empty copy: no invoices loaded. Upload a PDF to see the dashboard change.");
   }
@@ -98,13 +98,14 @@
   const invLines = i => state.res.lines.filter(l => l.inv === i);
   const invLink = n => { const i = state.res.invoices.find(i => i.number === n); if (i) return link(n, () => showList(n, invLines(i)), "link"); const a = state.ap && state.ap.invoices.find(a => a.ref === n); return a ? link(n, () => showAP(a), "link") : esc(n); };
 
+  let cur = null;
   function refresh() {
     state.res = Engine.evaluate({ invoices: state.invoices, ap: state.ap, notices: state.notices, pm: state.pm, diesel: state.diesel });
     traces = [];
     const all = [...new Set([...state.res.months, ...state.res.unknown.map(u => u.date.slice(0, 7))])].sort();
     $("period").innerHTML = `<option value="base">June to August 2026</option><option value="all">All months loaded</option>` + all.map(m => `<option value="${m}">${mon(m)}</option>`).join("");
     $("period").value = state.period;
-    const months = monthsFor(), s = Engine.summarize(state.res, months);
+    const months = monthsFor(), s = Engine.summarize(state.res, months); cur = s;
     const label = state.period === "base" ? "June to August 2026" : state.period === "all" ? "all months loaded" : mon(state.period);
     const billable = s.billing.reduce((a, b) => a + b.total, 0);
     const byJob = name => s.billing.filter(b => b.name === name);
@@ -114,7 +115,7 @@
     const allBilled = [...s.lines, ...s.unknown.map(apLine)];
 
     $("answers").innerHTML = !s.invs.length && !s.unknown.length ? "" : `
-      <div class="answer"><h2>1. Are we paying the barge line the right amount?</h2><p>${s.disputed.length ? `<b>Not yet.</b> Dispute ${money(s.dispute)} on ${s.disputed.length} lines across ${disputedInv.length} invoices.` : "No contract errors found on the invoices checked."}${s.cannot ? ` A further ${money(s.cannot)} cannot be checked, so hold it until we have what is missing.` : ""}</p></div>
+      <div class="answer"><h2>1. Are we paying the barge line the right amount?</h2><p>${s.disputed.length ? `<b>Not yet.</b> Dispute ${money(s.dispute)} on ${s.disputed.length} lines across ${disputedInv.length} invoices.` : "No contract errors found on the invoices checked."}${s.cannot ? ` A further ${money(s.cannot)} cannot be checked, so hold it until we have what is missing.` : ""}${s.disputed.length ? ` <span class="why" id="signoff"></span>` : ""}</p></div>
       <div class="answer"><h2>2. How much of this cost can we bill to each client?</h2><p>Sabine Pass <b>${money(jobSum("Sabine Pass"))}</b>, Ascension <b>${money(jobSum("Ascension"))}</b>, Tensas <b>${money(jobSum("Tensas"))}</b>.</p></div>`;
 
     const kpi = (cls, l, v, sub) => `<div class="kpi ${cls}"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
@@ -129,9 +130,11 @@
       jobs.map(j => `<tr><td><b>${j}</b></td>${months.map(m => { const b = byJob(j).find(b => b.month === m); return `<td class="n">${b ? link(money(b.total), () => showBilling(`${j}, ${mon(m)}`, [b])) : "-"}</td>`; }).join("")}<td class="n">${link(money(jobSum(j)), () => showBilling(`${j}, ${label}`, byJob(j)))}</td></tr>`),
       `<tr><td>Total</td>${months.map(m => { const bs = s.billing.filter(b => b.month === m); return `<td class="n">${link(money(bs.reduce((a, b) => a + b.total, 0)), () => showBilling(`All clients, ${mon(m)}`, bs))}</td>`; }).join("")}<td class="n">${link(money(billable), () => showBilling("All client billing", s.billing))}</td></tr>`);
 
-    $("disputes").innerHTML = table([["Invoice"], ["Line"], ["Barge"], ["Charge"], ["Billed", 1], ["We owe", 1], ["Dispute", 1], ["Why"]],
-      s.disputed.map(l => `<tr><td>${invLink(l.invoice)}</td><td>${l.line}</td><td>${esc(l.barge)}</td><td>${l.kind}</td><td class="n">${num(l.billed, "Billed", [l])}</td><td class="n">${num(l.owed, "We owe", [l])}</td><td class="n">${num(l.billed - l.owed, "Dispute", [l], "dispute")}</td><td class="why">${esc(l.reasons.join(" "))}</td></tr>`),
-      s.disputed.length ? `<tr><td colspan="4">${disputedInv.length} invoices</td><td class="n">${num(s.disputed.reduce((a, l) => a + l.billed, 0), "Billed on disputed lines", s.disputed)}</td><td class="n">${num(s.disputed.reduce((a, l) => a + l.owed, 0), "Owed on disputed lines", s.disputed)}</td><td class="n">${num(s.dispute, "Dispute", s.disputed, "dispute")}</td><td></td></tr>` : "");
+    $("disputes").innerHTML = table([["Invoice"], ["Line"], ["Barge"], ["Charge"], ["Billed", 1], ["We owe", 1], ["Dispute", 1], ["Why"], ["Your decision"]],
+      s.disputed.map(l => `<tr><td>${invLink(l.invoice)}</td><td>${l.line}</td><td>${esc(l.barge)}</td><td>${l.kind}</td><td class="n">${num(l.billed, "Billed", [l])}</td><td class="n">${num(l.owed, "We owe", [l])}</td><td class="n">${num(l.billed - l.owed, "Dispute", [l], "dispute")}</td><td class="why">${esc(l.reasons.join(" "))}</td><td class="dec">${decisionCell(l)}</td></tr>`),
+      s.disputed.length ? `<tr><td colspan="4">${disputedInv.length} invoices</td><td class="n">${num(s.disputed.reduce((a, l) => a + l.billed, 0), "Billed on disputed lines", s.disputed)}</td><td class="n">${num(s.disputed.reduce((a, l) => a + l.owed, 0), "Owed on disputed lines", s.disputed)}</td><td class="n">${num(s.dispute, "Dispute", s.disputed, "dispute")}</td><td></td><td></td></tr>` : "");
+    renderReview();
+    renderTrust(s);
 
     $("unknown").innerHTML = table([["Invoice"], ["Date"], ["Description (AP)"], ["Amount", 1], ["Status"]],
       [...s.unknown.map(u => `<tr><td>${invLink(u.ref)}</td><td>${u.date}</td><td>${esc(u.desc)}</td><td class="n">${num(u.total, u.ref, [apLine(u)])}</td><td>${tag("Cannot check")} unknown, not billed to a client</td></tr>`),
@@ -140,12 +143,71 @@
 
     $("invoices").innerHTML = table([["Invoice"], ["Date"], ["Job"], ["Type"], ["Billed", 1], ["We owe", 1], ["Result"]],
       s.invs.map(i => { const ls = invLines(i); const bad = ls.filter(l => l.decision === "Dispute").length, cant = ls.some(l => l.decision === "Cannot check");
-        return `<tr><td>${invLink(i.number)}${i.ocr ? ' <span class="why">(scan, read by OCR)</span>' : ""}</td><td>${i.date}</td><td>${esc(i.job ? i.job.name : "?")}</td><td>${i.type}</td><td class="n">${num(i.total, i.number, ls)}</td><td class="n">${num(ls.reduce((a, l) => a + (l.owed || 0), 0), i.number + " owed", ls)}</td><td>${bad ? tag("Dispute") + ` ${bad} line${bad > 1 ? "s" : ""}` : cant ? tag("Cannot check") : i.warnings.length ? tag("Cannot check") + " review" : tag("Accept")}</td></tr>`; }));
+        return `<tr><td>${invLink(i.number)}${i.ocr ? ' <span class="why">(scan, read by OCR)</span>' : ""}</td><td>${i.date}</td><td>${esc(i.job ? i.job.name : "?")}</td><td>${i.type}</td><td class="n">${num(i.total, i.number, ls)}</td><td class="n">${num(ls.reduce((a, l) => a + (l.owed || 0), 0), i.number + " owed", ls)}</td><td>${bad ? tag("Dispute") + ` ${bad} line${bad > 1 ? "s" : ""} <a class="link" tabindex="0" data-note="${esc(i.number)}">Draft dispute note</a>` : cant ? tag("Cannot check") : i.warnings.length ? tag("Cannot check") + " review" : tag("Accept")}</td></tr>`; }));
 
     const refs = new Set([...s.invs.map(i => i.number), ...s.unknown.map(u => u.ref)]);
     const probs = state.res.problems.filter(p => refs.has(p.invoice) || state.period === "all");
     $("problems").innerHTML = table([["Invoice"], ["Problem"], ["What the accounts team should do"]], probs.map(p => `<tr><td>${invLink(p.invoice)}</td><td>${esc(p.problem)}</td><td>${esc(p.action)}</td></tr>`));
     $("prices").innerHTML = Object.keys(state.diesel).sort().slice(-24).map(m => `<span>${mon(m)} $${state.diesel[m].toFixed(3)}</span>`).join("");
+  }
+
+
+  /* ---------- reviewer sign-off (the tool recommends, a person decides) ---------- */
+  const DEC = { approve: "Approved", hold: "On hold", pay: "Pay anyway" };
+  const decisionCell = l => {
+    const d = state.decisions[l.id] || { d: "", note: "" };
+    const opt = (v, t) => `<option value="${v}"${d.d === v ? " selected" : ""}>${t}</option>`;
+    const need = d.d === "pay" && !d.note.trim();
+    return `<select data-d="${esc(l.id)}" aria-label="Decision for ${esc(l.invoice)} line ${l.line}">${opt("", "Pending review")}${opt("approve", "Approve dispute")}${opt("hold", "Hold, need info")}${opt("pay", "Pay anyway")}</select>` +
+      `<input data-n="${esc(l.id)}" class="${need ? "need" : ""}" placeholder="${d.d === "pay" ? "Reason required" : "Note (optional)"}" value="${esc(d.note)}" aria-label="Note">`;
+  };
+  function renderReview() {
+    const ds = cur ? cur.disputed : [], el = $("review"); if (!el) return;
+    if (!ds.length) { el.innerHTML = ""; return; }
+    const t = { approve: [0, 0], hold: [0, 0], pay: [0, 0], none: [0, 0] }; let need = 0;
+    ds.forEach(l => { const d = state.decisions[l.id], k = d && d.d ? d.d : "none"; t[k][0]++; t[k][1] += l.billed - l.owed; if (k === "pay" && !d.note.trim()) need++; });
+    const decided = ds.length - t.none[0];
+    const stat = (cls, name, k) => `<span class="stat ${cls}"><b>${t[k][0]}</b> ${name} <span class="why">${money(Engine.r2(t[k][1]))}</span></span>`;
+    el.innerHTML = `<div class="review"><div><b>Reviewer sign-off.</b> The tool only recommends. Nothing is paid, billed or sent until a person decides on each line.</div>
+      <div class="rrow">${stat("a", "approved to dispute", "approve")}${stat("h", "on hold", "hold")}${stat("p", "pay anyway", "pay")}${stat("n", "pending review", "none")}</div>
+      ${need ? `<div class="err">${need} "Pay anyway" line${need > 1 ? "s need" : " needs"} a reason before it counts.</div>` : ""}
+      <div class="rrow"><label>Reviewer <input id="reviewer" value="${esc(state.reviewer)}" placeholder="Your name"></label><button data-csv>Download decision log (CSV)</button><span class="why">Headline numbers stay contract-based. Decisions are recorded, they do not change the math.</span></div></div>`;
+    const so = $("signoff"); if (so) so.textContent = `Reviewer sign-off: ${decided} of ${ds.length} disputed lines decided.`;
+  }
+  function setDecision(id, patch) {
+    const o = state.decisions[id] || { d: "", note: "", at: "" };
+    Object.assign(o, patch, { at: new Date().toISOString() });
+    if (!o.d && !o.note) delete state.decisions[id]; else state.decisions[id] = o;
+    renderReview();
+  }
+  function decisionCsv() {
+    const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const head = ["logged_at", "reviewer", "invoice", "line", "barge", "charge", "billed", "contract_amount", "difference", "tool_finding", "reviewer_decision", "reviewer_note", "tool_reason"];
+    const rows = state.res.lines.filter(l => l.decision === "Dispute").map(l => { const d = state.decisions[l.id] || {};
+      return [d.at || "", state.reviewer, l.invoice, l.line, l.barge, l.kind, l.billed.toFixed(2), l.owed.toFixed(2), (l.billed - l.owed).toFixed(2), "Dispute", DEC[d.d] || "Pending review", d.note || "", l.reasons.join(" ")].map(q).join(","); });
+    return "﻿" + [head.map(q).join(","), ...rows].join("\r\n");
+  }
+  function download(name, text, type) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: name }); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  function showNote(num) {
+    const inv = state.res.invoices.find(i => i.number === num); if (!inv) return;
+    const ls = invLines(inv).filter(l => l.decision === "Dispute" && !["hold", "pay"].includes((state.decisions[l.id] || {}).d));
+    if (!ls.length) { openTrace(`Dispute note: ${num}`, `<p>No lines left to dispute on this invoice. Each one is on hold or marked pay anyway.</p>`); return; }
+    const tot = Engine.r2(ls.reduce((a, l) => a + l.billed - l.owed, 0));
+    const text = [`Subject: Pelican River Towing invoice ${num}: dispute of ${money(tot)}`, "", "Hello,", "",
+      `We checked invoice ${num} (dated ${inv.date}) against our contract and dispute the lines below.`, "",
+      ...ls.flatMap(l => [`Line ${l.line}, ${l.barge}, ${l.kind}: billed ${money(l.billed)}, contract amount ${money(l.owed)}, difference ${money(Engine.r2(l.billed - l.owed))}.`, `  Reason: ${l.reasons.join(" ")}`]), "",
+      `Please issue a credit memo for ${money(tot)} or send support for the billed amounts.`, "", "Regards", state.reviewer || "[your name]"].join("\n");
+    openTrace(`Dispute note: ${num}`, `<p>Draft only. This tool sends nothing. Read it, then paste it into your email.${ls.length < invLines(inv).filter(l => l.decision === "Dispute").length ? " Lines on hold or marked pay anyway are left out." : ""}</p><textarea id="notetext" readonly rows="14">${esc(text)}</textarea><p><button class="primary" data-copytext>Copy to clipboard</button> <span id="copied" class="why"></span></p>`);
+  }
+  function renderTrust(s) {
+    const el = $("trust"); if (!el) return;
+    if (!s.invs.length) { el.innerHTML = ""; return; }
+    const rowsOk = i => i.type === "credit" || Math.abs(i.total - i.rows.reduce((a, r) => a + r.amount, 0)) <= 0.005;
+    const ok = s.invs.filter(i => rowsOk(i) && !i.warnings.length).length, bad = s.invs.length - ok, ocrN = s.invs.filter(i => i.ocr).length;
+    el.innerHTML = `<div class="trust ${bad ? "warn" : ""}"><b>Self-check:</b> ${ok} of ${s.invs.length} PDFs read cleanly, meaning the line items add up to the invoice total.${bad ? ` ${bad} need a look (see Cannot check).` : ""}${ocrN ? ` ${ocrN} read from a scan by OCR.` : ""}${s.unknown.length ? ` ${s.unknown.length} invoices have no PDF, so they are marked unknown and never billed to a client.` : ""} Click any number to see the invoice line behind it.</div>`;
   }
 
   /* ---------- trace ---------- */
@@ -187,7 +249,29 @@
 
   /* ---------- events ---------- */
   document.addEventListener("click", e => { const a = e.target.closest("[data-t]"); if (a) { if (!$("trace").open) state.history = []; traces[+a.dataset.t](); } });
-  document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.dataset && e.target.dataset.t) e.target.click(); });
+  document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.dataset && (e.target.dataset.t || e.target.dataset.note)) e.target.click(); });
+  document.addEventListener("click", async e => {
+    const n = e.target.closest("[data-note]"); if (n) { if (!$("trace").open) state.history = []; showNote(n.dataset.note); return; }
+    if (e.target.closest("[data-csv]")) { download("decision_log.csv", decisionCsv(), "text/csv;charset=utf-8"); return; }
+    if (e.target.closest("[data-copytext]")) {
+      const ta = $("notetext"), say = m => $("copied").textContent = m;
+      try { await navigator.clipboard.writeText(ta.value); say("Copied."); }
+      catch { ta.select(); try { say(document.execCommand("copy") ? "Copied." : "Select the text and copy it by hand."); } catch { say("Select the text and copy it by hand."); } }
+    }
+  });
+  document.addEventListener("change", e => {
+    const t = e.target;
+    if (t.matches && t.matches("select[data-d]")) {
+      setDecision(t.dataset.d, { d: t.value });
+      const inp = t.parentElement.querySelector("input[data-n]"), d = state.decisions[t.dataset.d] || { d: "", note: "" };
+      inp.placeholder = d.d === "pay" ? "Reason required" : "Note (optional)"; inp.classList.toggle("need", d.d === "pay" && !d.note.trim());
+      if (d.d === "pay" && !d.note.trim()) inp.focus();
+    } else if (t.id === "reviewer") state.reviewer = t.value.trim();
+  });
+  document.addEventListener("input", e => {
+    const t = e.target;
+    if (t.matches && t.matches("input[data-n]")) { setDecision(t.dataset.n, { note: t.value }); const d = state.decisions[t.dataset.n] || { d: "", note: "" }; t.classList.toggle("need", d.d === "pay" && !d.note.trim()); }
+  });
   $("close").onclick = () => $("trace").close();
   $("back").onclick = () => { state.history.pop(); const p = state.history[state.history.length - 1]; if (p) openTrace(p.title, p.html, false); };
   $("trace").addEventListener("close", () => { state.history = []; refresh(); });

@@ -25,11 +25,22 @@
   <div id="status" role="status"></div>
   <section id="answers"></section>
   <section id="kpis"></section>
+  <div id="trust"></div>
   <section><h2>Amount we can bill each client</h2><div id="billing"></div></section>
-  <section><h2>Invoices to dispute</h2><div id="disputes"></div></section>
+  <section><h2>Invoices to dispute</h2><div id="review"></div><div id="disputes"></div></section>
   <section><h2>Cannot check</h2><div id="unknown"></div></section>
   <section><h2>All invoices</h2><div id="invoices"></div></section>
   <section><h2>Data problems for the accounts team</h2><div id="problems"></div></section>
+  <details id="model"><summary>How this tool is modelled (objects, rules, human sign-off)</summary>
+    <table><thead><tr><th>Part</th><th>What it is here</th></tr></thead><tbody>
+      <tr><td>Objects</td><td>Invoice, Invoice line, Barge, Job (client), Contract term, AP record, Client notice.</td></tr>
+      <tr><td>Links</td><td>A line belongs to an invoice. An invoice belongs to a job. A line is checked against a contract term. An AP record matches an invoice, or the invoice stays unknown.</td></tr>
+      <tr><td>Rules</td><td>Contract terms live in one file (data/rules.js), apart from the code that reads PDFs, so a rate change is a one-line edit.</td></tr>
+      <tr><td>Actions</td><td>Approve dispute, Hold, Pay anyway (reason required), Draft dispute note, Export. Each decision is logged with a time and a reviewer name.</td></tr>
+      <tr><td>Guardrails</td><td>The tool never pays, bills or sends anything. Anything it cannot verify is marked unknown. A person signs off on every disputed line.</td></tr>
+      <tr><td>Feedback</td><td>The data problems list tells the accounts team what to fix at the source, so next month's invoices come in cleaner.</td></tr>
+    </tbody></table>
+  </details>
   <details><summary>Source data (AP export, diesel prices, notices, PM log)</summary>
     <div class="sources">
       <label>AP export (.xlsx) <input id="apfile" type="file" accept=".xlsx"></label>
