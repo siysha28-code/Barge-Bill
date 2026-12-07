@@ -333,7 +333,15 @@
     if (t.matches && t.matches("input[data-n]")) { setDecision(t.dataset.n, { note: t.value }); const d = state.decisions[t.dataset.n] || { d: "", note: "" }; t.classList.toggle("need", d.d === "pay" && !d.note.trim()); }
   });
   $("close").onclick = () => $("trace").close();
-  $("back").onclick = () => { state.history.pop(); const p = state.history[state.history.length - 1]; if (p) openTrace(p.title, p.html, false); };
+  // Back goes to the previous view; on the first view it closes the popup.
+  $("back").onclick = () => { state.history.pop(); const p = state.history[state.history.length - 1]; if (p) openTrace(p.title, p.html, false); else $("trace").close(); };
+  // A click outside a popup closes it. The press must start outside too, so dragging to select text does not.
+  ["trace", "person"].forEach(id => {
+    const d = $(id); let down = false;
+    const outside = e => { const r = d.getBoundingClientRect(); return e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); };
+    d.addEventListener("mousedown", e => down = outside(e));
+    d.addEventListener("click", e => { if (down && outside(e)) d.close(); down = false; });
+  });
   $("trace").addEventListener("close", () => { state.history = []; refresh(); });
   $("period").onchange = e => { state.period = e.target.value; refresh(); };
   $("files").onchange = async e => { await addFiles([...e.target.files]); e.target.value = ""; };
