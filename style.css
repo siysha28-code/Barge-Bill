@@ -372,3 +372,44 @@ button.primary{box-shadow:none}
 #disputes .due{display:block;width:100px;white-space:normal}
 #disputes td.why{width:30%;min-width:220px}
 #disputes td.dec{min-width:160px;width:170px}
+
+/* Overview: more breathing room, accent colours */
+.view[data-view=overview] .ceo{gap:18px;margin-bottom:18px}
+.view[data-view=overview] .ceo .card{padding:16px 22px}
+.view[data-view=overview] .ceo-main .card+.card{margin-top:18px}
+.view[data-view=overview] .ceo .card-h{margin-bottom:6px}
+.view[data-view=overview] .qa{margin-bottom:14px}
+.view[data-view=overview] .q1{gap:28px}
+.view[data-view=overview] .q1 #kpis{gap:10px}
+.view[data-view=overview] .q1 .kpi{padding:9px 16px!important;background:#F7F8F8!important;border-left:4px solid #BCC5CC!important;border-radius:8px}
+.view[data-view=overview] .q1 .kpi.bad{background:#FBF2F1!important;border-left-color:#A23B32!important}
+.view[data-view=overview] .q1 .kpi.good{background:#EFF6F5!important;border-left-color:#025F67!important}
+.view[data-view=overview] .q1 .kpi.bad .l,.view[data-view=overview] .q1 .kpi.good .l{color:#063154!important}
+.view[data-view=overview] .q1 .kpi.good .s{color:#5d6b78!important}
+.view[data-view=overview] .q1 .kpi.bad .v,.view[data-view=overview] .q1 .kpi.bad .v a{color:#A23B32!important}
+.view[data-view=overview] .q1 .kpi.good .v,.view[data-view=overview] .q1 .kpi.good .v a{color:#025F67!important}
+.view[data-view=overview] .qa .good{background:#E6F0EF;color:#025F67!important}
+.view[data-view=overview] .qa .good a{color:#025F67!important}
+.view[data-view=overview] .mini-h{margin-bottom:6px}
+.view[data-view=overview] .ceo .ditem{padding:6px 0;line-height:1.45}
+.view[data-view=overview] .ceo #billing th,.view[data-view=overview] .ceo #billing td{padding:7px 12px}
+.view[data-view=overview] .needs li{padding:9px 0;line-height:1.4}
+.view[data-view=overview] .needs h3{margin-top:14px}
+.view[data-view=overview] .needs-f{margin-top:14px;gap:10px}
+.view[data-view=overview] .trust{margin-bottom:18px;padding-top:14px;padding-bottom:14px}
+.view[data-view=overview] .trust::before{top:14px}
+.view[data-view=overview] #todo-card{padding:20px 22px}
+.view[data-view=overview] #todo-card li{padding:14px 0}
+/* shorter laptop screens: stay compact */
+@media (max-height:770px){
+.view[data-view=overview] .ceo{gap:14px}
+.view[data-view=overview] .ceo .card{padding:10px 18px}
+.view[data-view=overview] .ceo-main .card+.card{margin-top:12px}
+.view[data-view=overview] .qa{margin-bottom:8px}
+.view[data-view=overview] .q1 #kpis{gap:6px}
+.view[data-view=overview] .q1 .kpi{padding:5px 14px!important}
+.view[data-view=overview] .ceo .ditem{padding:3px 0;line-height:1.35}
+.view[data-view=overview] .ceo #billing th,.view[data-view=overview] .ceo #billing td{padding:4px 10px}
+.view[data-view=overview] .needs li{padding:5px 0;line-height:1.3}
+.view[data-view=overview] .needs h3{margin-top:8px}
+}
