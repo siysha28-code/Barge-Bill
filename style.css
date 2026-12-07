@@ -364,3 +364,11 @@ button.primary{box-shadow:none}
 .qa .good a{color:#fff!important;text-decoration:none}
 .needs h3{color:#025F67}
 .needs h3.l0{color:#A23B32}
+
+/* Disputes table: give the "Why" text room */
+#disputes{overflow-x:auto}
+#disputes th,#disputes td{padding-left:8px;padding-right:8px}
+#disputes td:first-child,#disputes th:first-child{padding-left:14px}
+#disputes .due{display:block;width:100px;white-space:normal}
+#disputes td.why{width:30%;min-width:220px}
+#disputes td.dec{min-width:160px;width:170px}
