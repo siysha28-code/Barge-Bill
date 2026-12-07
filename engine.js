@@ -10,12 +10,6 @@
   const sum = (a, f) => r2(a.reduce((s, x) => s + f(x), 0));
   const mon = m => new Date(m + "-15T00:00:00Z").toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 
-  function holidaysIn(start, n) {
-    const out = [];
-    for (let k = 0; k < n; k++) { const d = ymd(start + k * DAY); if (R.holidays(+d.slice(0, 4)).includes(d)) out.push(d); }
-    return out;
-  }
-
   function evaluate({ invoices, ap = null, notices = [], pm = null, diesel }) {
     const problems = [], seen = new Map(), list = [];
     const problem = (invoice, text, action) => problems.push({ invoice, problem: text, action });
@@ -93,13 +87,23 @@
           dispute(l, owed, why.join(" "));
         }
       } else if (l.kind === "demurrage") {
-        const o = days(x.op, x.or), d = days(x.dp, x.dr), hol = [...holidaysIn(x.op, o), ...holidaysIn(x.dp, d)];
-        const free = R.demurrage.freeDays + hol.length, net = Math.max(0, o + d - free), owed = net * R.demurrage.rate;
-        l.checks.push(`Origin ${o} days + destination ${d} days = ${o + d}. Free ${free} (8${hol.length ? " + holiday " + hol.join(", ") : ""}). Chargeable ${net} x $300 = ${money(owed)}`);
+        const o = days(x.op, x.or), d = days(x.dp, x.dr);
+        // Walk the days in order, origin then destination. A holiday does not use up free time, but once the
+        // free days have run out the barge is on demurrage and a holiday is charged like any other day.
+        const seq = [...Array.from({ length: o }, (_, k) => ymd(x.op + k * DAY)), ...Array.from({ length: d }, (_, k) => ymd(x.dp + k * DAY))];
+        let left = R.demurrage.freeDays, net = 0; const hol = [], holLate = [];
+        for (const day of seq) {
+          const isHol = R.holidays(+day.slice(0, 4)).includes(day);
+          if (left > 0) { if (isHol) hol.push(day); else left--; }
+          else { net++; if (isHol) holLate.push(day); }
+        }
+        const free = R.demurrage.freeDays + hol.length, owed = net * R.demurrage.rate;
+        l.checks.push(`Origin ${o} days + destination ${d} days = ${o + d}. Free ${free} (8${hol.length ? " + holiday " + hol.join(", ") + " inside free time" : ""}). Chargeable ${net} x $300 = ${money(owed)}`);
+        if (holLate.length) l.checks.push(`Holiday ${holLate.join(", ")} fell after free time ran out, so it is a normal demurrage day.`);
         if (Math.abs(owed - x.amount) > 0.005) {
           const why = [];
           if (o !== x.origDays || d !== x.destDays) why.push(`Day count billed ${x.origDays}+${x.destDays}, timestamps give ${o}+${d}.`);
-          if (free !== x.free) why.push(`Free days billed ${x.free}, contract gives ${free}${hol.length ? ` because ${hol.join(", ")} is a holiday and does not use up free time` : ""}.`);
+          if (free !== x.free) why.push(`Free days billed ${x.free}, contract gives ${free}${hol.length ? ` because ${hol.join(", ")} is a holiday inside free time and does not use it up` : ""}.`);
           if (x.rate !== R.demurrage.rate) why.push(`Rate billed ${money(x.rate)}, contract $300.`);
           why.push(net !== x.net ? `Chargeable days should be ${net}, billed ${x.net}.` : `Arithmetic error: ${x.net} chargeable days x $300 is ${money(x.net * 300)}, billed ${money(x.amount)}.`);
           dispute(l, owed, why.join(" "));
@@ -129,7 +133,7 @@
       const target = lines.filter(t => t.invoice === x.ref && t.barge === x.barge && t.kind !== "credit");
       if (!seen.has(x.ref)) { l.reasons.push(`Credit against ${x.ref || "an unnamed invoice"}, which is not loaded.`); problem(l.invoice, `Credit memo names ${x.ref}, which has not been loaded.`, `Load the PDF for ${x.ref} and confirm the credit is applied to it.`); }
       else {
-        const t = target.find(t => t.duplicateOf) || target.find(t => t.decision === "Dispute") || target[0];
+        const t = target.find(t => t.decision === "Dispute" && Math.abs((t.billed - t.owed) + x.amount) < 0.005) || target.find(t => t.duplicateOf) || target.find(t => t.decision === "Dispute") || target[0];
         l.target = t || null; l.month = seen.get(x.ref).date.slice(0, 7); l.job = seen.get(x.ref).job || l.job;
         if (t && t.decision === "Dispute" && Math.abs((t.billed - t.owed) + x.amount) < 0.005) {
           // The credit has already corrected the error, so nothing is left to dispute on either row.
@@ -172,8 +176,10 @@
     for (const m of months) {
       for (const job of Object.values(R.jobs)) {
         const mine = lines.filter(l => l.job === job && l.month === m && l.owed != null);
-        const idleLines = mine.filter(l => ["demurrage", "storage", "credit"].includes(l.kind));
-        const escLines = mine.filter(l => l.kind === "escalator");
+        // A credit memo follows the charge it refunds: idle time, fuel, or (for freight) neither.
+        const kindOf = l => l.kind === "credit" ? (l.target ? l.target.kind : null) : l.kind;
+        const idleLines = mine.filter(l => ["demurrage", "storage"].includes(kindOf(l)));
+        const escLines = mine.filter(l => kindOf(l) === "escalator");
         const row = { job: `${job.code} ${job.name}`, name: job.name, month: m, idle: 0, fuel: 0, idleLines: [], fuelLines: [], reason: "" };
         const unk = ap ? ap.invoices.filter(a => !seen.has(a.ref) && a.date.slice(0, 7) === m && a.jobCode === job.code) : [];
         if (job.name === "Sabine Pass") {
@@ -184,7 +190,7 @@
           const ok = idleLines.filter(l => l.kind === "credit" ? l.target && l.target.notice && l.target.notice.ok : l.notice && l.notice.ok);
           const late = idleLines.filter(l => l.kind !== "credit" && l.owed > 0 && !(l.notice && l.notice.ok));
           row.idle = sum(ok, l => l.owed); row.idleLines = ok; row.lost = late;
-          const freight = lines.filter(l => l.job === job && l.month === m && l.kind === "freight");
+          const freight = lines.filter(l => l.job === job && l.month === m && l.kind === "freight" && !l.duplicateOf);
           const tons = r2(freight.reduce((s, l) => s + Math.max(l.row.actual, R.minTons), 0));
           const A = R.ascension, idx = diesel[m];
           let fuelText;

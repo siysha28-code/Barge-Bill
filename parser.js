@@ -20,6 +20,7 @@
       file: meta.file, ocr: !!meta.ocr, rows: [], warnings: [],
       number: grab(/Number:\s*([A-Z]{2}\d{2}-\d{4,8})/i) || grab(/\b((?:FR|DA|DS|CM)\d{2}-\d{4,8})\b/),
       date: isoDate(grab(/Date:\s*(\d\d?\/\d\d?\/\d{2,4})/i) || ""),
+      terms: +grab(/Net\s*Due\s*in\s*(\d{1,3})\s*Days/i) || null,
       typeText: grab(/Type:\s*(All Purpose Demurrage|Demurrage|Freight|Storage|Credit Memo)/i),
       contract: grab(/Contract\s*(?:No\.?)?:?\s*(5\d{4})/i),
       origin: grab(/Origin:\s*(.+?)(?:\s{2,}|\s+Dest|\n)/i),

@@ -1,6 +1,6 @@
 // Source: U.S. Energy Information Administration, "Gulf Coast No 2 Diesel Retail Prices", monthly, $/gal
 // https://www.eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=EMD_EPD2D_PTE_R30_DPG&f=M
-// EIA release 10/20/2026. Pulled 2026-12-03. Months not listed can be typed into the tool.
+// EIA release 12/1/2026. Pulled 2026-12-07. Months not listed can be typed into the tool.
 (function (g) {
   const years = {
     2019: [2.797,2.803,2.874,2.901,2.908,2.834,2.802,2.761,2.786,2.804,2.790,2.774],
@@ -10,7 +10,7 @@
     2023: [4.277,4.132,3.959,3.867,3.619,3.500,3.590,4.080,4.254,4.167,3.898,3.639],
     2024: [3.583,3.795,3.724,3.701,3.536,3.453,3.525,3.370,3.206,3.258,3.178,3.179],
     2025: [3.356,3.398,3.284,3.246,3.164,3.245,3.429,3.377,3.395,3.317,3.440,3.281],
-    2026: [3.226,3.414,4.660,5.202,5.124,4.606,4.700,5.253,5.978],
+    2026: [3.226,3.414,4.660,5.202,5.124,4.606,4.700,5.253,5.978,5.871,5.520],
   };
   const D = {};
   for (const y in years) years[y].forEach((v, i) => { D[`${y}-${String(i + 1).padStart(2, "0")}`] = v; });

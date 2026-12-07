@@ -8,7 +8,7 @@
   pdfjsLib.GlobalWorkerOptions.workerSrc = abs("vendor/pdf.worker.min.js");
 
   const BASE = ["2026-06", "2026-07", "2026-08"];
-  const state = { invoices: [], ap: null, notices: [], pm: null, diesel: { ...DIESEL }, period: "base", res: null, history: [], decisions: {}, reviewer: "" };
+  const state = { invoices: [], ap: null, notices: [], pm: null, diesel: { ...DIESEL }, period: "base", res: null, history: [], decisions: {}, reviewer: "", sort: "amount" };
   let ocrWorker = null;
 
   const status = (msg, err) => $("status").innerHTML = err ? `<span class="err">${esc(msg)}</span>` : esc(msg);
@@ -42,18 +42,27 @@
     inv.bytes = bytes; return inv;
   }
 
+  // Export stays locked while invoices are being read, so a half-loaded state can never be exported.
+  let busy = 0;
+  const setBusy = d => { busy = Math.max(0, busy + d); const b = $("export"); b.disabled = busy > 0; b.title = busy > 0 ? "Available once every invoice has been read" : ""; };
+
   async function addFiles(list) {
+    setBusy(1);
+    try { await readFiles(list); } finally { setBusy(-1); }
+  }
+  async function readFiles(list) {
     const errors = []; let added = [], n = 0;
     for (const f of list) {
       status(`Reading ${++n} of ${list.length}: ${f.name}`);
+      if (document.body.classList.contains("loading")) { $("loadtext").textContent = `Reading invoice ${n} of ${list.length}`; $("loadbar").max = list.length; $("loadbar").value = n - 1; }
       try {
         const inv = await readPdf(new Uint8Array(await f.arrayBuffer()), f.name);
         const dup = state.invoices.some(i => i.number === inv.number);
         state.invoices.push(inv); added.push({ inv, dup }); refresh();
       } catch (e) { errors.push(`${f.name}: ${e.message}`); }
     }
-    // If everything uploaded falls outside June to August, show all months so the change is visible.
-    if (state.period === "base" && added.length && added.every(a => !BASE.includes(a.inv.date.slice(0, 7)))) { state.period = "all"; refresh(); }
+    // If any upload falls outside June to August, show all months so the change is visible.
+    if (state.period === "base" && added.some(a => !BASE.includes(a.inv.date.slice(0, 7)))) { state.period = "all"; refresh(); }
     const msg = added.map(a => a.dup ? `${a.inv.number} was already loaded and is counted once` : `${a.inv.number} (${mon(a.inv.date.slice(0, 7))}) added`);
     const head = msg.length > 4 ? `${msg.length} PDFs read.` : msg.join(". ");
     const outside = state.period === "base" ? added.filter(a => !BASE.includes(a.inv.date.slice(0, 7))).length : 0;
@@ -70,6 +79,12 @@
   const get = async p => { const r = await fetch(p); if (!r.ok) throw new Error(`Could not load ${p}`); return r; };
 
   async function loadPack() {
+    setBusy(1);
+    $("loadtext").textContent = "Loading June to August invoices"; $("loadbar").removeAttribute("value");
+    document.body.classList.add("loading"); // half-loaded totals would be wrong, so none are shown
+    try { await loadPackFiles(); } finally { document.body.classList.remove("loading"); setBusy(-1); }
+  }
+  async function loadPackFiles() {
     state.invoices = []; state.decisions = {}; state.period = "base"; refresh();
     status("Loading June to August...");
     await loadAP(await (await get("data/ap_export.xlsx")).arrayBuffer());
@@ -78,7 +93,7 @@
     const names = await (await get("data/invoices/manifest.json")).json();
     const files = await Promise.all(names.map(async n => new File([await (await get("data/invoices/" + n)).arrayBuffer()], n)));
     await addFiles(files);
-    status(`${state.res.invoices.length} invoices read from PDF and checked.`);
+    status("");
   }
 
   async function startEmpty() {
@@ -95,8 +110,25 @@
   const table = (head, rows, foot) => `<div class="scroll"><table><thead><tr>${head.map(h => `<th${h[1] ? ' class="n"' : ""}>${h[0]}</th>`).join("")}</tr></thead><tbody>${rows.join("") || `<tr><td colspan="${head.length}">Nothing to show.</td></tr>`}</tbody>${foot ? `<tfoot>${foot}</tfoot>` : ""}</table></div>`;
   const tag = d => `<span class="tag ${d.split(" ")[0]}">${d}</span>`;
   const apLine = u => ({ ap: u, billed: u.total });
+  // Due date = invoice date + the "Net Due in N Days" printed on that invoice. The data does not say whether it was paid.
+  const dueInfo = i => {
+    if (!i || !i.terms) return null;
+    const due = Date.parse(i.date) + i.terms * 864e5, n = new Date();
+    const left = Math.round((due - Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5);
+    const date = new Date(due).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+    const days = `${Math.abs(left)} day${Math.abs(left) === 1 ? "" : "s"}`;
+    return { left, date, late: left < 0, soon: left >= 0 && left <= 7, text: left < 0 ? `Due ${date}, ${days} ago` : left === 0 ? `Due today, ${date}` : `Due ${date}, in ${days}` };
+  };
+  const dueTag = i => { const d = dueInfo(i); return d ? `<span class="due${d.late ? " late" : d.soon ? " soon" : ""}">${d.text}</span>` : `<span class="due">No due date on invoice</span>`; };
   const invLines = i => state.res.lines.filter(l => l.inv === i);
   const invLink = n => { const i = state.res.invoices.find(i => i.number === n); if (i) return link(n, () => showList(n, invLines(i)), "link"); const a = state.ap && state.ap.invoices.find(a => a.ref === n); return a ? link(n, () => showAP(a), "link") : esc(n); };
+
+  // Largest dispute first, keeping the lines of one invoice together. "date" keeps invoice date order.
+  const orderDisputed = lines => {
+    if (state.sort === "date") return [...lines];
+    const total = {}; lines.forEach(l => total[l.invoice] = (total[l.invoice] || 0) + l.billed - l.owed);
+    return [...lines].sort((a, b) => total[b.invoice] - total[a.invoice] || a.invoice.localeCompare(b.invoice) || (b.billed - b.owed) - (a.billed - a.owed));
+  };
 
   let cur = null;
   function refresh() {
@@ -111,30 +143,54 @@
     const byJob = name => s.billing.filter(b => b.name === name);
     const jobSum = name => Engine.r2(byJob(name).reduce((a, b) => a + b.total, 0));
     const jobLines = name => byJob(name).flatMap(b => [...b.idleLines, ...b.fuelLines]);
-    const disputedInv = [...new Set(s.disputed.map(l => l.inv))];
+    const ordered = orderDisputed(s.disputed);
+    const disputedInv = [...new Set(ordered.map(l => l.inv))];
     const allBilled = [...s.lines, ...s.unknown.map(apLine)];
+    const jobLink = name => link(money(jobSum(name)), () => showBilling(`${name}, ${label}`, byJob(name)));
 
-    $("answers").innerHTML = !s.invs.length && !s.unknown.length ? "" : `
-      <div class="answer"><h2>1. Are we paying the barge line the right amount?</h2><p>${s.disputed.length ? `<b>Not yet.</b> Dispute ${money(s.dispute)} on ${s.disputed.length} lines across ${disputedInv.length} invoices.` : "No contract errors found on the invoices checked."}${s.cannot ? ` A further ${money(s.cannot)} cannot be checked, so hold it until we have what is missing.` : ""}${s.disputed.length ? ` <span class="why" id="signoff"></span>` : ""}</p></div>
-      <div class="answer"><h2>2. How much of this cost can we bill to each client?</h2><p>Sabine Pass <b>${money(jobSum("Sabine Pass"))}</b>, Ascension <b>${money(jobSum("Ascension"))}</b>, Tensas <b>${money(jobSum("Tensas"))}</b>.</p></div>`;
+    const nl = s.disputed.length, ni = disputedInv.length;
+    $("a1").innerHTML = !s.invs.length && !s.unknown.length ? "Upload invoices to check them." :
+      `${nl ? `<b>Not yet.</b> ${nl} line${nl === 1 ? " on" : "s on"} ${ni} invoice${ni === 1 ? "" : "s"} ${nl === 1 ? "breaks" : "break"} the contract.` : "No contract errors found on the invoices checked."}${nl ? ` <span class="why" id="signoff"></span>` : ""}`;
+    $("a2").innerHTML = `We can bill <b class="good">${link(money(billable), () => showBilling("All client billing", s.billing))}</b> <span class="why">by month of invoice date, net of any fuel credit</span>`;
 
-    const kpi = (cls, l, v, sub) => `<div class="kpi ${cls}"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
+    const IC = {
+      billed: '<svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7m-7 4h7"/></svg>',
+      bad: '<svg viewBox="0 0 24 24"><path d="M12 3 2 20h20zm0 6v5m0 3v.5"/></svg>',
+      warn: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5m0 3v.5"/></svg>',
+      good: '<svg viewBox="0 0 24 24"><path d="M5 12.5 10 17l9-10"/></svg>',
+    };
+    const kpi = (cls, ic, l, v, sub) => `<div class="kpi ${cls}"><div class="l"><i>${IC[ic]}</i>${l}</div><div class="v">${v}</div><div class="s">${sub}</div></div>`;
     $("kpis").innerHTML =
-      kpi("", `Pelican billed, ${label}`, num(s.billed, "Total billed", allBilled), `${num(s.billedPdf, "Billed, read from PDFs", s.lines)} from ${s.invs.length} PDFs + ${num(s.unknownAP, "Billed, AP only", s.unknown.map(apLine))} from AP only`) +
-      kpi("bad", "To dispute", num(s.dispute, "Amount to dispute (billed minus owed)", s.disputed, "dispute"), `${s.disputed.length} lines on ${disputedInv.length} invoices`) +
-      kpi("warn", "Cannot check", num(s.cannot, "Cannot check", [...s.unknown.map(apLine), ...s.pending]), `${s.unknown.length} invoices with no PDF${s.unread ? ", plus unread rows" : ""}${s.pending.length ? `, ${s.pending.length} lines missing data` : ""}`) +
-      kpi("good", "Can bill clients", link(money(billable), () => showBilling("All client billing", s.billing)), "Net of any fuel credit");
+      kpi("", "billed", `Pelican billed`, num(s.billed, "Total billed", allBilled), `${num(s.billedPdf, "Billed, read from PDFs", s.lines)} from ${s.invs.length} PDF${s.invs.length === 1 ? "" : "s"} + ${num(s.unknownAP, "Billed, AP only", s.unknown.map(apLine))} AP only`) +
+      kpi("bad", "bad", "To dispute", num(s.dispute, "Amount to dispute (billed minus owed)", s.disputed, "dispute"), "") +
+      kpi("warn", "warn", "Cannot check", num(s.cannot, "Cannot check", [...s.unknown.map(apLine), ...s.pending]), `${s.unknown.length} invoices with no PDF${s.unread ? ", plus unread rows" : ""}${s.pending.length ? `, ${s.pending.length} lines missing data` : ""}`) +
+      kpi("good", "billed", "We owe", num(s.owed, "What we owe on the invoices checked", s.lines.filter(l => l.owed != null)), "Checked invoices, errors taken out");
+
+    // The large drop box is only needed on an empty copy. Dragging a file anywhere brings it back.
+    $("drop").classList.toggle("hide", state.invoices.length > 0);
+    $("ov-disputes").innerHTML = disputedInv.length ? `<div class="dlist">${disputedInv.map(i => { const ls = s.disputed.filter(l => l.inv === i), amt = ls.reduce((a, l) => a + l.billed - l.owed, 0);
+      return `<div class="ditem"><div class="dn">${invLink(i.number)} <span class="dm">${esc(i.job ? i.job.name : "?")}, ${i.type}</span><div>${dueTag(i)}</div></div><div class="da">${num(amt, `${i.number}: to dispute`, ls, "dispute")}</div></div>`; }).join("")}</div>` :
+      `<div class="empty">${s.invs.length ? "No contract errors on the invoices checked." : "Upload invoices to check them."}</div>`;
+
+    $("billing-detail").innerHTML = table([["Client"], ["Month"], ["Idle time", 1], ["Fuel", 1], ["Total", 1], ["How it is worked out"]],
+      s.billing.map(b => `<tr><td><b>${esc(b.name)}</b><div class="why">${esc(b.job.split(" ")[0])}</div></td><td>${mon(b.month)}</td><td class="n">${link(money(b.idle), () => showBilling(`${b.name}, ${mon(b.month)}`, [b]))}</td><td class="n">${link(money(b.fuel), () => showBilling(`${b.name}, ${mon(b.month)}`, [b]))}</td><td class="n"><b>${link(money(b.total), () => showBilling(`${b.name}, ${mon(b.month)}`, [b]))}</b></td><td class="why">${esc(b.reason)}</td></tr>`),
+      `<tr><td colspan="2">Total, ${label}</td><td class="n">${link(money(s.billing.reduce((a, b) => a + b.idle, 0)), () => showBilling("All client billing", s.billing))}</td><td class="n">${link(money(s.billing.reduce((a, b) => a + b.fuel, 0)), () => showBilling("All client billing", s.billing))}</td><td class="n">${link(money(billable), () => showBilling("All client billing", s.billing))}</td><td></td></tr>`);
+
+    $("plabel").textContent = label.charAt(0).toUpperCase() + label.slice(1);
+    const badge = (id, n) => $(id).textContent = n ? n : "";
+    badge("nb-disputes", s.disputed.length); badge("nb-invoices", s.invs.length); badge("nb-unknown", s.unknown.length + s.pending.length);
 
     const jobs = ["Sabine Pass", "Ascension", "Tensas"];
     $("billing").innerHTML = table([["Client"], ...months.map(m => [mon(m), 1]), ["Total", 1]],
       jobs.map(j => `<tr><td><b>${j}</b></td>${months.map(m => { const b = byJob(j).find(b => b.month === m); return `<td class="n">${b ? link(money(b.total), () => showBilling(`${j}, ${mon(m)}`, [b])) : "-"}</td>`; }).join("")}<td class="n">${link(money(jobSum(j)), () => showBilling(`${j}, ${label}`, byJob(j)))}</td></tr>`),
       `<tr><td>Total</td>${months.map(m => { const bs = s.billing.filter(b => b.month === m); return `<td class="n">${link(money(bs.reduce((a, b) => a + b.total, 0)), () => showBilling(`All clients, ${mon(m)}`, bs))}</td>`; }).join("")}<td class="n">${link(money(billable), () => showBilling("All client billing", s.billing))}</td></tr>`);
 
-    $("disputes").innerHTML = table([["Invoice"], ["Line"], ["Barge"], ["Charge"], ["Billed", 1], ["We owe", 1], ["Dispute", 1], ["Why"], ["Your decision"]],
-      s.disputed.map(l => `<tr><td>${invLink(l.invoice)}</td><td>${l.line}</td><td>${esc(l.barge)}</td><td>${l.kind}</td><td class="n">${num(l.billed, "Billed", [l])}</td><td class="n">${num(l.owed, "We owe", [l])}</td><td class="n">${num(l.billed - l.owed, "Dispute", [l], "dispute")}</td><td class="why">${esc(l.reasons.join(" "))}</td><td class="dec">${decisionCell(l)}</td></tr>`),
-      s.disputed.length ? `<tr><td colspan="4">${disputedInv.length} invoices</td><td class="n">${num(s.disputed.reduce((a, l) => a + l.billed, 0), "Billed on disputed lines", s.disputed)}</td><td class="n">${num(s.disputed.reduce((a, l) => a + l.owed, 0), "Owed on disputed lines", s.disputed)}</td><td class="n">${num(s.dispute, "Dispute", s.disputed, "dispute")}</td><td></td><td></td></tr>` : "");
+    $("disputes").innerHTML = table([["Invoice"], ["Line"], ["Barge"], ["Charge"], ["Billed", 1], ["We owe", 1], ["Dispute", 1], ["Due date"], ["Why"], ["Your decision"]],
+      ordered.map(l => `<tr><td>${invLink(l.invoice)}</td><td>${l.line}</td><td>${esc(l.barge)}</td><td>${l.kind}</td><td class="n">${num(l.billed, "Billed", [l])}</td><td class="n">${num(l.owed, "We owe", [l])}</td><td class="n">${num(l.billed - l.owed, "Dispute", [l], "dispute")}</td><td>${dueTag(l.inv)}</td><td class="why">${esc(l.reasons.join(" "))}</td><td class="dec">${decisionCell(l)}</td></tr>`),
+      s.disputed.length ? `<tr><td colspan="4">${disputedInv.length} invoices</td><td class="n">${num(s.disputed.reduce((a, l) => a + l.billed, 0), "Billed on disputed lines", s.disputed)}</td><td class="n">${num(s.disputed.reduce((a, l) => a + l.owed, 0), "Owed on disputed lines", s.disputed)}</td><td class="n">${num(s.dispute, "Dispute", s.disputed, "dispute")}</td><td></td><td></td><td></td></tr>` : "");
     renderReview();
     renderTrust(s);
+    document.querySelectorAll("[data-sort]").forEach(b => b.classList.toggle("on", b.dataset.sort === state.sort));
 
     $("unknown").innerHTML = table([["Invoice"], ["Date"], ["Description (AP)"], ["Amount", 1], ["Status"]],
       [...s.unknown.map(u => `<tr><td>${invLink(u.ref)}</td><td>${u.date}</td><td>${esc(u.desc)}</td><td class="n">${num(u.total, u.ref, [apLine(u)])}</td><td>${tag("Cannot check")} unknown, not billed to a client</td></tr>`),
@@ -148,7 +204,9 @@
     const refs = new Set([...s.invs.map(i => i.number), ...s.unknown.map(u => u.ref)]);
     const probs = state.res.problems.filter(p => refs.has(p.invoice) || state.period === "all");
     $("problems").innerHTML = table([["Invoice"], ["Problem"], ["What the accounts team should do"]], probs.map(p => `<tr><td>${invLink(p.invoice)}</td><td>${esc(p.problem)}</td><td>${esc(p.action)}</td></tr>`));
+    badge("nb-problems", probs.length);
     $("prices").innerHTML = Object.keys(state.diesel).sort().slice(-24).map(m => `<span>${mon(m)} $${state.diesel[m].toFixed(3)}</span>`).join("");
+    Actions.render({ state, money, r2: Engine.r2, link, table, showList, showBilling, showAP, download, refresh, DEC, dueInfo }, s);
   }
 
 
@@ -172,13 +230,14 @@
       <div class="rrow">${stat("a", "approved to dispute", "approve")}${stat("h", "on hold", "hold")}${stat("p", "pay anyway", "pay")}${stat("n", "pending review", "none")}</div>
       ${need ? `<div class="err">${need} "Pay anyway" line${need > 1 ? "s need" : " needs"} a reason before it counts.</div>` : ""}
       <div class="rrow"><label>Reviewer <input id="reviewer" value="${esc(state.reviewer)}" placeholder="Your name"></label><button data-csv>Download decision log (CSV)</button><span class="why">Headline numbers stay contract-based. Decisions are recorded, they do not change the math.</span></div></div>`;
-    const so = $("signoff"); if (so) so.textContent = `Reviewer sign-off: ${decided} of ${ds.length} disputed lines decided.`;
+    const so = $("signoff"); if (so) so.textContent = `Reviewed: ${decided} of ${ds.length}.`;
   }
   function setDecision(id, patch) {
     const o = state.decisions[id] || { d: "", note: "", at: "" };
     Object.assign(o, patch, { at: new Date().toISOString() });
     if (!o.d && !o.note) delete state.decisions[id]; else state.decisions[id] = o;
     renderReview();
+    Actions.refreshLog();
   }
   function decisionCsv() {
     const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -220,10 +279,10 @@
   function lineRow(l, mode) {
     if (l.ap) return `<tr><td>${link(l.ap.ref, () => showAP(l.ap), "link")}</td><td>AP row ${l.ap.rows.map(r => r.sheetRow).join(", ")}</td><td></td><td>AP only, no PDF</td><td class="n">${link(money(l.ap.total), () => showAP(l.ap))}</td><td class="n">unknown</td><td>${tag("Cannot check")}</td></tr>`;
     const go = () => showLine(l);
-    return `<tr><td>${link(l.invoice, go, "link")}</td><td>${link("line " + l.line, go, "link")}</td><td>${esc(l.barge)}</td><td>${l.kind}</td><td class="n">${link(money(l.billed), go)}</td><td class="n">${l.owed == null ? "unknown" : link(money(l.owed), go)}</td><td>${tag(l.decision)}</td></tr>`;
+    return `<tr><td>${link(l.invoice, go, "link")}</td><td>${link("line " + l.line, go, "link")}</td><td>${esc(l.barge)}</td><td>${l.kind}</td><td class="n">${link(money(l.billed), go)}</td><td class="n">${l.owed == null ? "unknown" : link(money(l.owed), go)}</td>${mode === "dispute" ? `<td class="n"><b>${link(money(l.billed - l.owed), go)}</b></td>` : ""}<td>${tag(l.decision)}</td></tr>`;
   }
-  const lineTable = (lines, mode) => table([["Invoice"], ["Line"], ["Barge"], ["Charge"], ["Billed", 1], ["We owe", 1], ["Decision"]], lines.map(l => lineRow(l, mode)));
-  function showList(title, lines, mode, value) { openTrace(title + (value != null ? `: ${money(value)}` : ""), `<p>${lines.length} source line${lines.length === 1 ? "" : "s"}. Click any line to see it on the invoice.</p>` + lineTable(lines, mode)); }
+  const lineTable = (lines, mode) => table([["Invoice"], ["Line"], ["Barge"], ["Charge"], ["Billed", 1], ["We owe", 1], ...(mode === "dispute" ? [["Difference", 1]] : []), ["Decision"]], (mode === "dispute" ? orderDisputed(lines) : lines).map(l => lineRow(l, mode)));
+  function showList(title, lines, mode, value) { openTrace(title + (value != null ? `: ${money(value)}` : ""), `<p>${lines.length} source line${lines.length === 1 ? "" : "s"}. Click any line to see it on the invoice.${mode === "dispute" ? (state.sort === "date" ? " Sorted by invoice date." : " Largest amount first.") : ""}</p>` + lineTable(lines, mode)); }
   function showBilling(title, bs) {
     openTrace(title, bs.map(b => {
       let html = `<div class="box"><p><b>${esc(b.job)}, ${mon(b.month)}</b>: idle time ${money(b.idle)} + fuel ${money(b.fuel)} = <b>${money(b.total)}</b></p><p>${esc(b.reason)}</p></div>`;
@@ -251,6 +310,7 @@
   document.addEventListener("click", e => { const a = e.target.closest("[data-t]"); if (a) { if (!$("trace").open) state.history = []; traces[+a.dataset.t](); } });
   document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.dataset && (e.target.dataset.t || e.target.dataset.note)) e.target.click(); });
   document.addEventListener("click", async e => {
+    const so = e.target.closest("[data-sort]"); if (so) { state.sort = so.dataset.sort; refresh(); return; }
     const n = e.target.closest("[data-note]"); if (n) { if (!$("trace").open) state.history = []; showNote(n.dataset.note); return; }
     if (e.target.closest("[data-csv]")) { download("decision_log.csv", decisionCsv(), "text/csv;charset=utf-8"); return; }
     if (e.target.closest("[data-copytext]")) {
@@ -289,11 +349,26 @@
   source("noticefile", async f => state.notices = Engine.readNotices(await f.text()));
   $("priceform").onsubmit = e => { e.preventDefault(); state.diesel[$("pm_month").value] = +$("pm_value").value; refresh(); status("Diesel price saved for this session."); };
   $("export").onclick = async () => {
+    if (busy) return;
     const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await (await get("data/results_template.xlsx")).arrayBuffer());
     Engine.fillTemplate(wb, state.res);
     const url = URL.createObjectURL(new Blob([await wb.xlsx.writeBuffer()], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
     const a = Object.assign(document.createElement("a"), { href: url, download: "results_template.xlsx" }); a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
+
+  /* ---------- pages ---------- */
+  function route() {
+    const want = location.hash.slice(1), views = [...document.querySelectorAll(".view")];
+    const v = views.find(x => x.dataset.view === want) || views[0];
+    views.forEach(x => x.classList.toggle("on", x === v));
+    document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("on", a.dataset.view === v.dataset.view));
+    $("ptitle").textContent = v.dataset.title;
+    $("pfor").textContent = `View for: ${v.dataset.for}`;
+    document.title = `${v.dataset.title} | Barge Bill Check | Bayou Ridge Group`;
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener("hashchange", route);
+  route();
 
   window.__app = state;
   (new URLSearchParams(location.search).has("empty") ? startEmpty() : loadPack()).catch(e => status(e.message, true));
